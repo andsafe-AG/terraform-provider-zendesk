@@ -5,7 +5,6 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -13,7 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"strings"
+	"terraform-provider-zendesk/internal/auth"
 	"terraform-provider-zendesk/zendesk_api"
 	"terraform-provider-zendesk/zendesk_webhook_api"
 )
@@ -36,9 +35,12 @@ type zendeskProviderData struct {
 
 // zendeskProviderModel maps provider schema data to a Go type.
 type zendeskProviderModel struct {
-	Account types.String `tfsdk:"account"`
-	Email   types.String `tfsdk:"email"`
-	Token   types.String `tfsdk:"token"`
+	Account      types.String `tfsdk:"account"`
+	Email        types.String `tfsdk:"email"`
+	Token        types.String `tfsdk:"token"`
+	ClientID     types.String `tfsdk:"client_id"`
+	ClientSecret types.String `tfsdk:"client_secret"`
+	Scope        types.String `tfsdk:"scope"`
 }
 
 func (p *zendeskProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -63,6 +65,19 @@ func (p *zendeskProvider) Schema(ctx context.Context, req provider.SchemaRequest
 				Description: "[API token](https://developer.zendesk.com/rest_api/docs/support/introduction#api-token) for your Zendesk instance.",
 				Optional:    true,
 				Sensitive:   true,
+			},
+			"client_id": schema.StringAttribute{
+				Description: auth.DescriptionClientID,
+				Optional:    true,
+			},
+			"client_secret": schema.StringAttribute{
+				Description: auth.DescriptionClientSecret,
+				Optional:    true,
+				Sensitive:   true,
+			},
+			"scope": schema.StringAttribute{
+				Description: auth.DescriptionScope,
+				Optional:    true,
 			},
 		},
 	}
@@ -120,20 +135,12 @@ func (p *zendeskProvider) Configure(ctx context.Context, req provider.ConfigureR
 	}
 
 	var hostUrl, email, apiToken string
+	clientID := config.ClientID.ValueString()
+	clientSecret := config.ClientSecret.ValueString()
+	useOAuth := clientID != "" || clientSecret != ""
 
 	if !config.Account.IsNull() {
-		baseURLFormat := "https://%s.zendesk.com"
-		if strings.Contains(config.Account.ValueString(), "localhost") {
-			hostUrl = "http://localhost:"
-			if strings.Contains(config.Account.ValueString(), "Port") {
-				hostUrl += strings.Replace(config.Account.ValueString(), "localhostPort", "", 1)
-			} else {
-				hostUrl += "8080"
-			}
-		} else {
-			hostUrl = fmt.Sprintf(baseURLFormat, config.Account.ValueString())
-		}
-
+		hostUrl = auth.BaseURL(config.Account.ValueString())
 		tflog.Debug(ctx, "Used account from configuration")
 	}
 
@@ -161,7 +168,31 @@ func (p *zendeskProvider) Configure(ctx context.Context, req provider.ConfigureR
 		)
 	}
 
-	if email == "" {
+	if useOAuth && (email != "" || apiToken != "") {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("client_id"),
+			"Conflicting Zendesk Authentication",
+			"Set either client_id and client_secret (OAuth) or email and token (API token), not both.",
+		)
+	}
+
+	if useOAuth && clientID == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("client_id"),
+			"Missing Zendesk OAuth Client ID",
+			"client_secret is set, so client_id must be set as well.",
+		)
+	}
+
+	if useOAuth && clientSecret == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("client_secret"),
+			"Missing Zendesk OAuth Client Secret",
+			"client_id is set, so client_secret must be set as well.",
+		)
+	}
+
+	if !useOAuth && email == "" {
 		tflog.Error(ctx, "Missing Zendesk API Email")
 		resp.Diagnostics.AddAttributeError(
 			path.Root("email"),
@@ -172,7 +203,7 @@ func (p *zendeskProvider) Configure(ctx context.Context, req provider.ConfigureR
 		)
 	}
 
-	if apiToken == "" {
+	if !useOAuth && apiToken == "" {
 		tflog.Error(ctx, "Missing Zendesk API Token")
 		resp.Diagnostics.AddAttributeError(
 			path.Root("token"),
@@ -187,20 +218,20 @@ func (p *zendeskProvider) Configure(ctx context.Context, req provider.ConfigureR
 		return
 	}
 
+	authorization, err := auth.Authorization(ctx, hostUrl, email, apiToken, clientID, clientSecret, config.Scope.ValueString())
+	if err != nil {
+		tflog.Error(ctx, "Zendesk Authentication Failed")
+		resp.Diagnostics.AddError("Zendesk Authentication Failed", err.Error())
+		return
+	}
+
 	tflog.Debug(ctx, "Creating Zendesk API clients")
 	// Make the Zendesk clients available during DataSource and Resource
 	// type Configure methods.*/
 	providerData := zendeskProviderData{
-		supportApi: zendesk_api.NewSupportApi(
-			hostUrl,
-			email,
-			apiToken,
-		),
-		webhookApi: zendesk_webhook_api.NewWebhookApi(
-			hostUrl,
-			email,
-			apiToken,
-		)}
+		supportApi: zendesk_api.NewSupportApi(hostUrl, authorization),
+		webhookApi: zendesk_webhook_api.NewWebhookApi(hostUrl, authorization),
+	}
 
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData

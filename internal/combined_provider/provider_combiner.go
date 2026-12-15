@@ -7,7 +7,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-mux/tf5to6server"
 	"github.com/hashicorp/terraform-plugin-mux/tf6muxserver"
-	"github.com/nukosuke/terraform-provider-zendesk/zendesk"
 	"log"
 )
 
@@ -17,7 +16,7 @@ func BuildMuxProviderServer(pluginFrameworkProvider provider.Provider) (*tfproto
 	// upgrade the zendesk provider to the Terraform Plugin Framework (version 6.0)
 	upgradedNukosukeZendeskProvider, err2 := tf5to6server.UpgradeServer(
 		ctx,
-		zendesk.Provider().GRPCProvider,
+		nukosukeProvider().GRPCProvider,
 	)
 
 	if err2 != nil {
