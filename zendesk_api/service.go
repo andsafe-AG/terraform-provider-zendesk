@@ -1,7 +1,6 @@
 package zendesk_api
 
 import (
-	"encoding/base64"
 	"log"
 
 	"github.com/oapi-codegen/oapi-codegen/v2/pkg/securityprovider"
@@ -11,20 +10,13 @@ type SupportApi struct {
 	supportApiClient *ClientWithResponses
 }
 
-// serverUrl := "https://...."
-// email := "jdoe@example.com"
-
-func NewSupportApi(serverUrl string, email string, apiKey string) *SupportApi {
-	// https://developer.zendesk.com/api-reference/introduction/security-and-auth/#api-token
-
-	headerToken := email + "/token:" + apiKey
-	headerTokenBase64 := base64.StdEncoding.EncodeToString([]byte(headerToken))
-	headerValue := "Basic " + headerTokenBase64
-
+// NewSupportApi creates the API client. authorization is the complete value of the Authorization header,
+// "Basic ..." or "Bearer ...", as built by internal/auth.
+func NewSupportApi(serverUrl string, authorization string) *SupportApi {
 	securityProviderApiKey, err := securityprovider.NewSecurityProviderApiKey(
 		"header",
 		"Authorization",
-		headerValue)
+		authorization)
 
 	if err != nil {
 		log.Fatal(err)
